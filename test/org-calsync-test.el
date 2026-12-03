@@ -426,6 +426,82 @@ moment somebody asked for the ones categorised `calendar'."
         (should (= 0 a))
         (should (= 1 s))))))
 
+;;;; Archiving
+
+(defun org-calsync-test--event (uid title days &optional repeater)
+  "Return an event plist UID/TITLE dated DAYS from today."
+  (list :uid uid :title title
+        :timestamp (format "<%s%s>" (org-calsync-test--soon days)
+                           (or repeater ""))))
+
+(defun org-calsync-test--archive ()
+  "Return the calendar archive's text."
+  (let ((f (concat (org-calsync-file) "_archive")))
+    (if (file-exists-p f)
+        (with-temp-buffer (insert-file-contents f) (buffer-string))
+      "")))
+
+(ert-deftest org-calsync-test-archive-moves-only-ended-untouched-events ()
+  "Over and untouched goes; today, the future, repeats and anything written under stay."
+  (org-calsync-test--with-dir
+    (let ((org-archive-location "%s_archive::"))
+      (org-calsync-apply
+       (list (org-calsync-test--event "old" "Old" -3)
+             (org-calsync-test--event "noted" "Noted" -3)
+             (org-calsync-test--event "child" "Child" -3)
+             (org-calsync-test--event "weekly" "Weekly" -14 " +1w")
+             (org-calsync-test--event "today" "Today" 0)
+             (org-calsync-test--event "soon" "Soon" 3))
+       'work t)
+      (with-current-buffer (find-file-noselect (org-calsync-file))
+        (goto-char (point-min))
+        (search-forward "* Noted")
+        (org-end-of-meta-data t)
+        (forward-line 1)
+        (insert "what was decided\n")
+        (goto-char (point-min))
+        (search-forward "* Child")
+        (org-end-of-subtree t t)
+        (insert "** follow-up\n")
+        (save-buffer))
+      (should (= 1 (org-calsync-archive)))
+      (let ((cal (org-calsync-test--calendar))
+            (archive (org-calsync-test--archive)))
+        (should-not (string-match-p "\\* Old" cal))
+        (should (string-match-p "\\* Old" archive))
+        (should (string-match-p ":UID: +old" archive))
+        (dolist (kept '("Noted" "Child" "Weekly" "Today" "Soon"))
+          (should (string-match-p (concat "\\* " kept) cal))
+          (should-not (string-match-p (concat "\\* " kept) archive)))))))
+
+(ert-deftest org-calsync-test-archived-event-is-not-imported-again ()
+  "A sync that still sees an archived event updates it there, not in the calendar."
+  (org-calsync-test--with-dir
+    (let ((org-archive-location "%s_archive::"))
+      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -1)) 'work t)
+      (org-calsync-archive)
+      (pcase-let ((`(,a ,u ,_ ,r)
+                   (org-calsync-apply
+                    (list (org-calsync-test--event "old" "Old (renamed)" -1))
+                    'work t)))
+        (should (= 0 a))
+        (should (= 1 u))
+        (should (= 0 r)))
+      (should-not (string-match-p "Old" (org-calsync-test--calendar)))
+      (should (string-match-p "\\* Old (renamed)" (org-calsync-test--archive))))))
+
+(ert-deftest org-calsync-test-archived-event-moved-ahead-comes-back ()
+  "An archived event the source moves to the future returns to the agenda."
+  (org-calsync-test--with-dir
+    (let ((org-archive-location "%s_archive::"))
+      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -1)) 'work t)
+      (org-calsync-archive)
+      (org-calsync-apply (list (org-calsync-test--event "old" "Old" 2)) 'work t)
+      (should (string-match-p
+               (regexp-quote (format "<%s>" (org-calsync-test--soon 2)))
+               (org-calsync-test--calendar)))
+      (should-not (string-match-p "\\* Old" (org-calsync-test--archive))))))
+
 ;;;; Bundled scripts
 
 (ert-deftest org-calsync-test-bundled-scripts-are-found ()

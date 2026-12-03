@@ -72,6 +72,20 @@ feed, optionally only those carrying one particular ~:CATEGORY:~. Restrict it:
 a one-off ics import also has a UID and no feed, and adopting one into a
 mirroring feed is how it gets pruned away.
 
+* Archiving what is over
+
+~M-x org-calsync-archive~ moves events that ended before today out of the
+calendar file, through ~org-archive-subtree~ and so into whatever
+~org-archive-location~ names (by default ~calendar.org_archive~). Only
+pristine mirrors go — the same test pruning uses. An entry with a note, a
+child heading, a clock, a TODO state or a tag stays where it is, because that
+is the one somebody may come back to read. Repeating events never go.
+
+A sync searches the archive as well as the agenda files. An archived event
+the source still reports — it is inside the ~-back~ window — is updated where
+it is, not imported a second time; one the source has moved to today or later
+is taken out of the archive and comes back to the calendar file.
+
 * Sources
 
 A source is a function of no arguments returning a list of event plists:

@@ -50,6 +50,7 @@
 
 (require 'org)
 (require 'org-element)
+(require 'org-archive)
 (require 'seq)
 (require 'cl-lib)
 
@@ -255,8 +256,9 @@ priority, LOGBOOK and clock, SCHEDULED and DEADLINE, body notes, sub-headings."
 
 CAL-BUF is searched first because its in-memory state is authoritative during
 an import -- entries added moments ago are not on disk yet.  FILES are the
-other agenda files, searched so that an event refiled out of the calendar into
-a project is updated where it now lives instead of being cloned back."
+other agenda files and the calendar's archive, searched so that an event
+refiled out of the calendar into a project, or archived, is updated where it
+now lives instead of being cloned back."
   (catch 'found
     (dolist (place (cons cal-buf files))
       (with-current-buffer (if (bufferp place) place (find-file-noselect place))
@@ -377,13 +379,100 @@ entry you have clocked, tagged, or written under."
                adopted (if (= adopted 1) "y" "ies") feed))
     adopted))
 
+;;;; Archiving
+
+(defun org-calsync--archive-file (cal-buf)
+  "Return the file CAL-BUF's entries are archived into, or nil.
+
+The file-level `org-archive-location' decides, as it does for
+`org-archive-subtree'; an `:ARCHIVE:' property on a single entry is not
+consulted.  Nil when the location is the calendar file itself, which a
+search of CAL-BUF already covers."
+  (with-current-buffer cal-buf
+    (let ((file (car (org-archive--compute-location org-archive-location))))
+      (unless (or (null file)
+                  (equal (expand-file-name file)
+                         (expand-file-name (buffer-file-name cal-buf))))
+        (expand-file-name file)))))
+
+(defun org-calsync--timestamp-ended-p (ts)
+  "Non-nil when timestamp string TS ended before today.
+
+A repeating timestamp never has: it is next week's meeting as much as last
+week's.  Today is `org-today', so a day that `org-extend-today-until' has not
+yet closed is still today here too."
+  (let ((parsed (ignore-errors (org-timestamp-from-string ts))))
+    (and parsed
+         (not (org-element-property :repeater-type parsed))
+         (< (time-to-days (org-timestamp-to-time parsed t)) (org-today)))))
+
+(defun org-calsync--archivable-p ()
+  "Non-nil when the entry at point is an imported event that is over and untouched."
+  (and (org-entry-get nil "UID")
+       (org-calsync--pristine-p)
+       (pcase-let ((`(,start . ,end) (org-calsync--entry-body-bounds)))
+         (org-calsync--timestamp-ended-p
+          (string-trim (buffer-substring-no-properties start end))))))
+
+;;;###autoload
+(defun org-calsync-archive ()
+  "Move ended, untouched events out of the calendar file into its archive.
+
+An event is moved when it ended before today, does not repeat, and is still
+a pristine mirror in the sense of `org-calsync--pristine-p'.  An entry with a
+note, a child heading, a clock, a TODO state or a tag stays, because those are
+the ones somebody may come back to read.
+
+The move is `org-archive-subtree', so `org-archive-location' decides where
+they go.  A later sync searches that file too: an archived event the source
+still reports is updated there, not imported a second time, and one moved to
+today or later comes back to the calendar file.
+
+Returns how many entries were archived."
+  (interactive)
+  (let ((buf (find-file-noselect (org-calsync-file)))
+        (marks '()))
+    (with-current-buffer buf
+      (org-with-wide-buffer
+       (goto-char (point-min))
+       (org-map-entries
+        (lambda ()
+          (when (org-calsync--archivable-p)
+            (push (point-marker) marks)))
+        nil)
+       (setq marks (nreverse marks))
+       ;; One save at the end rather than one per entry, and the moved text
+       ;; kept out of the kill ring and the clipboard: a hundred meetings
+       ;; nobody copied should not be what the next yank offers.
+       (let ((org-archive-subtree-save-file-p nil)
+             (kill-ring kill-ring)
+             (kill-ring-yank-pointer kill-ring-yank-pointer)
+             (interprogram-cut-function nil)
+             (inhibit-message t)
+             (message-log-max nil))
+         (dolist (m marks)
+           (goto-char m)
+           (org-archive-subtree)
+           (set-marker m nil))))
+      (when marks
+        (let* ((file (org-calsync--archive-file buf))
+               (archive (and file (find-buffer-visiting file))))
+          (when (and archive (buffer-modified-p archive))
+            (with-current-buffer archive (save-buffer))))
+        (when (buffer-modified-p) (save-buffer))))
+    (when (called-interactively-p 'interactive)
+      (message "org-calsync: %d entr%s archived"
+               (length marks) (if (= (length marks) 1) "y" "ies")))
+    (length marks)))
+
 ;;;; Applying a fetch
 
 (defun org-calsync-apply (events &optional feed sync)
   "Merge EVENTS -- a list of event plists -- into the calendar file.
 
-Each event is upserted by its `:UID:': found anywhere in the agenda files it
-is updated in place, otherwise it is appended to the calendar file.  Only
+Each event is upserted by its `:UID:': found anywhere in the agenda files or
+the calendar's archive it is updated in place, otherwise it is appended to the
+calendar file.  Only
 machine-owned fields are written; see `org-calsync--merge'.
 
 FEED, a symbol, is recorded on every entry written.  With SYNC non-nil the
@@ -398,10 +487,14 @@ Returns (ADDED UPDATED SKIPPED REMOVED)."
          (cal-buf (find-file-noselect cal-file))
          ;; The calendar file is excluded here and searched through CAL-BUF,
          ;; whose unsaved state is the truth during this run.
+         (archive-file (org-calsync--archive-file cal-buf))
+         (archive-buf (and archive-file (file-exists-p archive-file)
+                           (find-file-noselect archive-file)))
          (other-files (seq-filter #'file-exists-p
-                                  (delete cal-file
-                                          (and (fboundp 'org-agenda-files)
-                                               (copy-sequence (org-agenda-files))))))
+                                  (seq-difference
+                                   (and (fboundp 'org-agenda-files)
+                                        (org-agenda-files))
+                                   (list cal-file archive-file))))
          (touched (list cal-buf))
          (added 0) (updated 0) (skipped 0) (removed 0)
          (seen '()))
@@ -416,7 +509,24 @@ Returns (ADDED UPDATED SKIPPED REMOVED)."
           (cl-incf skipped)
         (setq f (if feed (plist-put (copy-sequence f) :feed feed) f))
         (push (plist-get f :uid) seen)
-        (let ((loc (org-calsync--find-uid (plist-get f :uid) cal-buf other-files)))
+        (let ((loc (org-calsync--find-uid
+                    (plist-get f :uid) cal-buf
+                    (append other-files (and archive-buf (list archive-buf))))))
+          ;; An archived event the source has moved to today or later is not
+          ;; over after all.  Left in the archive it would be updated where no
+          ;; agenda looks, so an untouched one is taken out and re-imported.
+          (when (and loc
+                     (eq (car loc) archive-buf)
+                     (not (org-calsync--timestamp-ended-p
+                           (plist-get f :timestamp))))
+            (with-current-buffer archive-buf
+              (org-with-wide-buffer
+               (goto-char (cdr loc))
+               (when (org-calsync--pristine-p)
+                 (delete-region (point)
+                                (save-excursion (org-end-of-subtree t t) (point)))
+                 (cl-pushnew archive-buf touched)
+                 (setq loc nil)))))
           (if loc
               (with-current-buffer (car loc)
                 (cl-pushnew (current-buffer) touched)
