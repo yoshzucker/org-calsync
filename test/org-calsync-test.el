@@ -474,6 +474,19 @@ moment somebody asked for the ones categorised `calendar'."
           (should (string-match-p (concat "\\* " kept) cal))
           (should-not (string-match-p (concat "\\* " kept) archive)))))))
 
+(ert-deftest org-calsync-test-archive-ignores-the-clipboard ()
+  "Text on the system clipboard is neither pasted nor kept by archiving."
+  (org-calsync-test--with-dir
+    (let ((org-archive-location "%s_archive::")
+          (interprogram-paste-function (lambda () "copied elsewhere"))
+          (kill-ring nil))
+      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -1)) 'work t)
+      (should (= 1 (org-calsync-archive)))
+      (should (string-match-p "\\* Old" (org-calsync-test--archive)))
+      (should-not (string-match-p "copied elsewhere"
+                                  (org-calsync-test--archive)))
+      (should-not kill-ring))))
+
 (ert-deftest org-calsync-test-archived-event-is-not-imported-again ()
   "A sync that still sees an archived event updates it there, not in the calendar."
   (org-calsync-test--with-dir

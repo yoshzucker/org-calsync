@@ -443,11 +443,15 @@ Returns how many entries were archived."
        (setq marks (nreverse marks))
        ;; One save at the end rather than one per entry, and the moved text
        ;; kept out of the kill ring and the clipboard: a hundred meetings
-       ;; nobody copied should not be what the next yank offers.
+       ;; nobody copied should not be what the next yank offers.  The
+       ;; clipboard is not read either: `org-archive-subtree' pastes back
+       ;; with `current-kill', which would otherwise take whatever the system
+       ;; clipboard holds in place of the subtree just cut.
        (let ((org-archive-subtree-save-file-p nil)
              (kill-ring kill-ring)
              (kill-ring-yank-pointer kill-ring-yank-pointer)
              (interprogram-cut-function nil)
+             (interprogram-paste-function nil)
              (inhibit-message t)
              (message-log-max nil))
          (dolist (m marks)
