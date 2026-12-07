@@ -395,38 +395,93 @@ search of CAL-BUF already covers."
                          (expand-file-name (buffer-file-name cal-buf))))
         (expand-file-name file)))))
 
-(defun org-calsync--timestamp-ended-p (ts)
-  "Non-nil when timestamp string TS ended before today.
+(defcustom org-calsync-archive-after-days 7
+  "Days an event stays in the calendar file after the day it ended.
 
-A repeating timestamp never has: it is next week's meeting as much as last
-week's.  Today is `org-today', so a day that `org-extend-today-until' has not
-yet closed is still today here too."
+`org-calsync-archive' moves an event only once this many whole days have
+passed since its last day, so the past week is still in the agenda for a
+review, its clock report included.  0 archives everything that ended before
+today."
+  :type 'natnum
+  :group 'org-calsync)
+
+(defun org-calsync--timestamp-ended-p (ts &optional days)
+  "Non-nil when timestamp string TS ended more than DAYS days before today.
+
+DAYS defaults to 0, which is ended before today.  A repeating timestamp never
+has ended: it is next week's meeting as much as last week's.  Today is
+`org-today', so a day that `org-extend-today-until' has not yet closed is
+still today here too."
   (let ((parsed (ignore-errors (org-timestamp-from-string ts))))
     (and parsed
          (not (org-element-property :repeater-type parsed))
-         (< (time-to-days (org-timestamp-to-time parsed t)) (org-today)))))
+         (< (+ (time-to-days (org-timestamp-to-time parsed t)) (or days 0))
+            (org-today)))))
+
+(defun org-calsync--entry-timestamp ()
+  "Return the entry's body when it is exactly one timestamp, or nil.
+
+A body with anything else in it -- a note, a link, a line of minutes -- is
+nil, and so is an entry with a child heading: those are what somebody may
+come back to read where they wrote them.  Drawers and the planning line are
+not body, so a clock or a TODO state does not count."
+  (save-excursion
+    (org-back-to-heading t)
+    (unless (save-excursion (org-goto-first-child))
+      (pcase-let* ((`(,start . ,end) (org-calsync--entry-body-bounds))
+                   (body (string-trim (buffer-substring-no-properties start end))))
+        (and (string-match-p (concat "\\`" org-tsr-regexp "\\'") body)
+             body)))))
 
 (defun org-calsync--archivable-p ()
-  "Non-nil when the entry at point is an imported event that is over and untouched."
+  "Non-nil when the entry at point is an imported event that is long enough over.
+
+Long enough is `org-calsync-archive-after-days'.  What it carries besides is
+in `org-calsync--entry-timestamp'."
   (and (org-entry-get nil "UID")
-       (org-calsync--pristine-p)
-       (pcase-let ((`(,start . ,end) (org-calsync--entry-body-bounds)))
-         (org-calsync--timestamp-ended-p
-          (string-trim (buffer-substring-no-properties start end))))))
+       (let ((ts (org-calsync--entry-timestamp)))
+         (and ts (org-calsync--timestamp-ended-p
+                  ts org-calsync-archive-after-days)))))
+
+(defun org-calsync--unarchive (archive-buf pos cal-buf)
+  "Move the archived entry at POS in ARCHIVE-BUF to the end of CAL-BUF.
+
+The entry goes back whole, clock and notes included, as a top-level heading,
+without the `:ARCHIVE_...:' properties archiving gave it.  Returns its new
+position in CAL-BUF."
+  (let ((text (with-current-buffer archive-buf
+                (org-with-wide-buffer
+                 (goto-char pos)
+                 (let* ((end (save-excursion (org-end-of-subtree t t) (point)))
+                        (s (buffer-substring pos end)))
+                   (delete-region pos end)
+                   s)))))
+    (with-current-buffer cal-buf
+      (org-with-wide-buffer
+       (goto-char (point-max))
+       (unless (bolp) (insert "\n"))
+       (let ((start (point)))
+         (org-paste-subtree 1 text)
+         (goto-char start)
+         (dolist (p (org-entry-properties nil 'standard))
+           (when (string-prefix-p "ARCHIVE_" (car p))
+             (org-entry-delete nil (car p))))
+         (point))))))
 
 ;;;###autoload
 (defun org-calsync-archive ()
-  "Move ended, untouched events out of the calendar file into its archive.
+  "Move events that are long over out of the calendar file into its archive.
 
-An event is moved when it ended before today, does not repeat, and is still
-a pristine mirror in the sense of `org-calsync--pristine-p'.  An entry with a
-note, a child heading, a clock, a TODO state or a tag stays, because those are
-the ones somebody may come back to read.
+An event is moved once `org-calsync-archive-after-days' have passed since its
+last day, unless it repeats.  A clock, a TODO state or a tag goes with it.
+An entry with a child heading, or with anything but its timestamp in its
+body, stays, because that is what somebody may come back to read; see
+`org-calsync--entry-timestamp'.
 
 The move is `org-archive-subtree', so `org-archive-location' decides where
 they go.  A later sync searches that file too: an archived event the source
-still reports is updated there, not imported a second time, and one moved to
-today or later comes back to the calendar file.
+still reports is updated there, not imported a second time, and one moved
+back inside the kept days comes back to the calendar file whole.
 
 Returns how many entries were archived."
   (interactive)
@@ -516,21 +571,18 @@ Returns (ADDED UPDATED SKIPPED REMOVED)."
         (let ((loc (org-calsync--find-uid
                     (plist-get f :uid) cal-buf
                     (append other-files (and archive-buf (list archive-buf))))))
-          ;; An archived event the source has moved to today or later is not
-          ;; over after all.  Left in the archive it would be updated where no
-          ;; agenda looks, so an untouched one is taken out and re-imported.
+          ;; An archived event the source has moved to where archiving would
+          ;; not have taken it is not long over after all.  Left in the
+          ;; archive it would be updated where no agenda looks, so it goes
+          ;; back, with whatever was written under it.
           (when (and loc
                      (eq (car loc) archive-buf)
                      (not (org-calsync--timestamp-ended-p
-                           (plist-get f :timestamp))))
-            (with-current-buffer archive-buf
-              (org-with-wide-buffer
-               (goto-char (cdr loc))
-               (when (org-calsync--pristine-p)
-                 (delete-region (point)
-                                (save-excursion (org-end-of-subtree t t) (point)))
-                 (cl-pushnew archive-buf touched)
-                 (setq loc nil)))))
+                           (plist-get f :timestamp)
+                           org-calsync-archive-after-days)))
+            (cl-pushnew archive-buf touched)
+            (setq loc (cons cal-buf (org-calsync--unarchive
+                                     archive-buf (cdr loc) cal-buf))))
           (if loc
               (with-current-buffer (car loc)
                 (cl-pushnew (current-buffer) touched)

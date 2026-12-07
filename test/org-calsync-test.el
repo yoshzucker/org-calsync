@@ -441,19 +441,35 @@ moment somebody asked for the ones categorised `calendar'."
         (with-temp-buffer (insert-file-contents f) (buffer-string))
       "")))
 
-(ert-deftest org-calsync-test-archive-moves-only-ended-untouched-events ()
-  "Over and untouched goes; today, the future, repeats and anything written under stay."
+(ert-deftest org-calsync-test-archive-moves-events-long-over ()
+  "Past the kept days goes, clocked or not; a note, a child or a repeat stays."
   (org-calsync-test--with-dir
-    (let ((org-archive-location "%s_archive::"))
+    (let ((org-archive-location "%s_archive::")
+          (org-calsync-archive-after-days 7))
       (org-calsync-apply
-       (list (org-calsync-test--event "old" "Old" -3)
-             (org-calsync-test--event "noted" "Noted" -3)
-             (org-calsync-test--event "child" "Child" -3)
+       (list (org-calsync-test--event "old" "Old" -8)
+             (org-calsync-test--event "clocked" "Clocked" -10)
+             (org-calsync-test--event "todo" "Todo" -10)
+             (org-calsync-test--event "tagged" "Tagged" -10)
+             (org-calsync-test--event "week" "Week" -7)
+             (org-calsync-test--event "recent" "Recent" -3)
+             (org-calsync-test--event "noted" "Noted" -10)
+             (org-calsync-test--event "child" "Child" -10)
              (org-calsync-test--event "weekly" "Weekly" -14 " +1w")
              (org-calsync-test--event "today" "Today" 0)
              (org-calsync-test--event "soon" "Soon" 3))
        'work t)
       (with-current-buffer (find-file-noselect (org-calsync-file))
+        (goto-char (point-min))
+        (search-forward "* Clocked")
+        (org-end-of-meta-data)
+        (insert ":LOGBOOK:\nCLOCK: [2026-01-05 Mon 09:00]--[2026-01-05 Mon 10:00] =>  1:00\n:END:\n")
+        (goto-char (point-min))
+        (search-forward "* Todo")
+        (org-todo "NEXT")
+        (goto-char (point-min))
+        (search-forward "* Tagged")
+        (org-set-tags "kept")
         (goto-char (point-min))
         (search-forward "* Noted")
         (org-end-of-meta-data t)
@@ -464,15 +480,29 @@ moment somebody asked for the ones categorised `calendar'."
         (org-end-of-subtree t t)
         (insert "** follow-up\n")
         (save-buffer))
-      (should (= 1 (org-calsync-archive)))
+      (should (= 4 (org-calsync-archive)))
       (let ((cal (org-calsync-test--calendar))
             (archive (org-calsync-test--archive)))
-        (should-not (string-match-p "\\* Old" cal))
-        (should (string-match-p "\\* Old" archive))
-        (should (string-match-p ":UID: +old" archive))
-        (dolist (kept '("Noted" "Child" "Weekly" "Today" "Soon"))
+        (dolist (gone '("Old" "Clocked" "Todo" "Tagged"))
+          (should-not (string-match-p (concat "\\* \\(NEXT \\)?" gone) cal))
+          (should (string-match-p (concat "\\* \\(NEXT \\)?" gone) archive)))
+        (should (string-match-p "CLOCK: \\[2026-01-05" archive))
+        (dolist (kept '("Week" "Recent" "Noted" "Child" "Weekly" "Today" "Soon"))
           (should (string-match-p (concat "\\* " kept) cal))
           (should-not (string-match-p (concat "\\* " kept) archive)))))))
+
+(ert-deftest org-calsync-test-archive-after-zero-days ()
+  "With no days kept, anything that ended before today goes."
+  (org-calsync-test--with-dir
+    (let ((org-archive-location "%s_archive::")
+          (org-calsync-archive-after-days 0))
+      (org-calsync-apply
+       (list (org-calsync-test--event "yesterday" "Yesterday" -1)
+             (org-calsync-test--event "today" "Today" 0))
+       'work t)
+      (should (= 1 (org-calsync-archive)))
+      (should (string-match-p "\\* Today" (org-calsync-test--calendar)))
+      (should (string-match-p "\\* Yesterday" (org-calsync-test--archive))))))
 
 (ert-deftest org-calsync-test-archive-ignores-the-clipboard ()
   "Text on the system clipboard is neither pasted nor kept by archiving."
@@ -480,7 +510,7 @@ moment somebody asked for the ones categorised `calendar'."
     (let ((org-archive-location "%s_archive::")
           (interprogram-paste-function (lambda () "copied elsewhere"))
           (kill-ring nil))
-      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -1)) 'work t)
+      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -10)) 'work t)
       (should (= 1 (org-calsync-archive)))
       (should (string-match-p "\\* Old" (org-calsync-test--archive)))
       (should-not (string-match-p "copied elsewhere"
@@ -491,11 +521,11 @@ moment somebody asked for the ones categorised `calendar'."
   "A sync that still sees an archived event updates it there, not in the calendar."
   (org-calsync-test--with-dir
     (let ((org-archive-location "%s_archive::"))
-      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -1)) 'work t)
+      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -10)) 'work t)
       (org-calsync-archive)
       (pcase-let ((`(,a ,u ,_ ,r)
                    (org-calsync-apply
-                    (list (org-calsync-test--event "old" "Old (renamed)" -1))
+                    (list (org-calsync-test--event "old" "Old (renamed)" -10))
                     'work t)))
         (should (= 0 a))
         (should (= 1 u))
@@ -507,13 +537,40 @@ moment somebody asked for the ones categorised `calendar'."
   "An archived event the source moves to the future returns to the agenda."
   (org-calsync-test--with-dir
     (let ((org-archive-location "%s_archive::"))
-      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -1)) 'work t)
+      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -10)) 'work t)
       (org-calsync-archive)
       (org-calsync-apply (list (org-calsync-test--event "old" "Old" 2)) 'work t)
       (should (string-match-p
                (regexp-quote (format "<%s>" (org-calsync-test--soon 2)))
                (org-calsync-test--calendar)))
       (should-not (string-match-p "\\* Old" (org-calsync-test--archive))))))
+
+(ert-deftest org-calsync-test-archived-event-comes-back-whole ()
+  "An archived event moved back inside the kept days returns with its clock."
+  (org-calsync-test--with-dir
+    (let ((org-archive-location "%s_archive::")
+          (org-calsync-archive-after-days 7))
+      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -10)) 'work t)
+      (with-current-buffer (find-file-noselect (org-calsync-file))
+        (goto-char (point-min))
+        (search-forward "* Old")
+        (org-todo "NEXT")
+        (org-end-of-meta-data)
+        (insert ":LOGBOOK:\nCLOCK: [2026-01-05 Mon 09:00]--[2026-01-05 Mon 10:00] =>  1:00\n:END:\n")
+        (save-buffer))
+      (should (= 1 (org-calsync-archive)))
+      (pcase-let ((`(,a ,u ,_ ,_)
+                   (org-calsync-apply (list (org-calsync-test--event "old" "Old" -3))
+                                      'work t)))
+        (should (= 0 a))
+        (should (= 1 u)))
+      (let ((cal (org-calsync-test--calendar)))
+        (should (string-match-p "^\\* NEXT Old" cal))
+        (should (string-match-p "CLOCK: \\[2026-01-05" cal))
+        (should (string-match-p
+                 (regexp-quote (format "<%s>" (org-calsync-test--soon -3))) cal))
+        (should-not (string-match-p ":ARCHIVE_" cal)))
+      (should-not (string-match-p ":UID: +old" (org-calsync-test--archive))))))
 
 ;;;; Bundled scripts
 

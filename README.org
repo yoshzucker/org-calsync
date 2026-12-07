@@ -74,17 +74,20 @@ mirroring feed is how it gets pruned away.
 
 * Archiving what is over
 
-~M-x org-calsync-archive~ moves events that ended before today out of the
-calendar file, through ~org-archive-subtree~ and so into whatever
-~org-archive-location~ names (by default ~calendar.org_archive~). Only
-pristine mirrors go — the same test pruning uses. An entry with a note, a
-child heading, a clock, a TODO state or a tag stays where it is, because that
-is the one somebody may come back to read. Repeating events never go.
+~M-x org-calsync-archive~ moves events out of the calendar file once
+~org-calsync-archive-after-days~ (7) whole days have passed since they
+ended, through ~org-archive-subtree~ and so into whatever
+~org-archive-location~ names (by default ~calendar.org_archive~). The week
+kept back is the one a review and its clock report still look at. A clock,
+a TODO state or a tag goes along with the entry. An entry with a child
+heading, or with anything besides its timestamp in its body — a note, a
+link — stays where it is, because that is the one somebody may come back
+to read. Repeating events never go.
 
 A sync searches the archive as well as the agenda files. An archived event
-the source still reports — it is inside the ~-back~ window — is updated where
-it is, not imported a second time; one the source has moved to today or later
-is taken out of the archive and comes back to the calendar file.
+the source still reports is updated where it is, not imported a second
+time; one the source has moved back inside the kept days returns to the
+calendar file whole, clock and all.
 
 * Sources
 
@@ -224,6 +227,7 @@ a decision somebody makes by hand.
 |-------------------------------------+----------------|
 | ~org-calsync-file-name~             | ~calendar.org~ (under ~org-directory~) |
 | ~org-calsync-feed-property~         | ~"FEED"~       |
+| ~org-calsync-archive-after-days~    | 7              |
 | ~org-calsync-sources~               | nil            |
 | ~org-calsync-outlook-days~ / ~-back~ | 30 / 1        |
 | ~org-calsync-macos-calendars~       | nil            |
