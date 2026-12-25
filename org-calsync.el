@@ -526,6 +526,11 @@ Returns how many entries were archived."
 
 ;;;; Applying a fetch
 
+(defun org-calsync--unsaved-buffer (file)
+  "Return the buffer visiting FILE when it has changes not yet saved."
+  (let ((buffer (and file (find-buffer-visiting file))))
+    (and buffer (buffer-modified-p buffer) buffer)))
+
 (defun org-calsync-apply (events &optional feed sync)
   "Merge EVENTS -- a list of event plists -- into the calendar file.
 
@@ -541,9 +546,18 @@ SYNC nothing is ever removed, which is what makes importing a one-off ics file
 safe -- a file that arrived by mail is a fragment of somebody's calendar, not
 a statement about what no longer exists.
 
+A sync saves every file it writes, so it writes none whose buffer already
+had unsaved changes: they would be saved with it, before their author
+chose to.  With the calendar file in that state nothing is merged at all;
+an event found in another such buffer is counted as skipped and left as it
+was there, to be brought up to date by a later sync.
+
 Returns (ADDED UPDATED SKIPPED REMOVED)."
   (let* ((cal-file (org-calsync-file))
-         (cal-buf (find-file-noselect cal-file))
+         (cal-buf (if (org-calsync--unsaved-buffer cal-file)
+                      (user-error "%s has unsaved changes; save it and sync again"
+                                  (abbreviate-file-name cal-file))
+                    (find-file-noselect cal-file)))
          ;; The calendar file is excluded here and searched through CAL-BUF,
          ;; whose unsaved state is the truth during this run.
          (archive-file (org-calsync--archive-file cal-buf))
@@ -554,6 +568,8 @@ Returns (ADDED UPDATED SKIPPED REMOVED)."
                                    (and (fboundp 'org-agenda-files)
                                         (org-agenda-files))
                                    (list cal-file archive-file))))
+         (held (delq nil (mapcar #'org-calsync--unsaved-buffer
+                                 (cons archive-file other-files))))
          (touched (list cal-buf))
          (added 0) (updated 0) (skipped 0) (removed 0)
          (seen '()))
@@ -571,11 +587,14 @@ Returns (ADDED UPDATED SKIPPED REMOVED)."
         (let ((loc (org-calsync--find-uid
                     (plist-get f :uid) cal-buf
                     (append other-files (and archive-buf (list archive-buf))))))
+          (when (and loc (memq (car loc) held))
+            (cl-incf skipped)
+            (setq loc 'held))
           ;; An archived event the source has moved to where archiving would
           ;; not have taken it is not long over after all.  Left in the
           ;; archive it would be updated where no agenda looks, so it goes
           ;; back, with whatever was written under it.
-          (when (and loc
+          (when (and (consp loc)
                      (eq (car loc) archive-buf)
                      (not (org-calsync--timestamp-ended-p
                            (plist-get f :timestamp)
@@ -583,19 +602,22 @@ Returns (ADDED UPDATED SKIPPED REMOVED)."
             (cl-pushnew archive-buf touched)
             (setq loc (cons cal-buf (org-calsync--unarchive
                                      archive-buf (cdr loc) cal-buf))))
-          (if loc
-              (with-current-buffer (car loc)
-                (cl-pushnew (current-buffer) touched)
-                (org-with-wide-buffer
-                 (goto-char (cdr loc))
-                 (org-calsync--merge f))
-                (cl-incf updated))
+          (cond
+           ((eq loc 'held))
+           (loc
+            (with-current-buffer (car loc)
+              (cl-pushnew (current-buffer) touched)
+              (org-with-wide-buffer
+               (goto-char (cdr loc))
+               (org-calsync--merge f))
+              (cl-incf updated)))
+           (t
             (with-current-buffer cal-buf
               (org-with-wide-buffer
                (goto-char (point-max))
                (unless (bolp) (insert "\n"))
                (org-calsync--insert-entry f))
-              (cl-incf added))))))
+              (cl-incf added)))))))
     (when (and sync feed)
       (with-current-buffer cal-buf
         (org-with-wide-buffer

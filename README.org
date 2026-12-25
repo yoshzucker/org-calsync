@@ -21,7 +21,9 @@ updated in place, not duplicated back into the calendar file.
 the ~:UID:~ / ~:CATEGORY:~ / ~:LOCATION:~ / ~:FEED:~ properties come from the
 source. TODO state, tags, priority, LOGBOOK and clock lines, SCHEDULED and
 DEADLINE, body notes and sub-headings are yours, and a sync never touches
-them.
+them. Nor does it write to a file whose buffer has unsaved changes, since it
+saves what it writes: with the calendar file in that state the sync stops, and
+an event refiled into such a file is skipped until a later sync.
 
 *A mirror is pruned, but only where it is still a mirror.* A sync removes
 entries the source no longer has — otherwise cancelled meetings linger forever

@@ -413,6 +413,53 @@ moment somebody asked for the ones categorised `calendar'."
         ;; ... and not copied back into the calendar
         (should-not (string-match-p "Kickoff" (org-calsync-test--calendar)))))))
 
+;;;; Unsaved changes
+
+(ert-deftest org-calsync-test-unsaved-calendar-is-not-synced ()
+  "Changes not yet saved in the calendar file are not saved by a sync."
+  (org-calsync-test--with-dir
+    (org-calsync-apply (list (org-calsync-test--event "a" "First" 3)) 'work t)
+    (with-current-buffer (find-file-noselect (org-calsync-file))
+      (goto-char (point-max))
+      (insert "* half-written\n"))
+    (should-error
+     (org-calsync-apply (list (org-calsync-test--event "b" "Second" 3)) 'work t)
+     :type 'user-error)
+    (should-not (string-match-p "half-written\\|Second"
+                                (org-calsync-test--calendar)))
+    (with-current-buffer (find-buffer-visiting (org-calsync-file))
+      (should (buffer-modified-p))
+      (should-not (string-match-p "Second" (buffer-string))))))
+
+(ert-deftest org-calsync-test-unsaved-file-elsewhere-is-left-alone ()
+  "An event refiled into a buffer with unsaved changes is skipped there.
+The rest of the sync goes ahead, and the buffer is neither written to nor
+saved."
+  (org-calsync-test--with-dir
+    (let ((project (expand-file-name "project.org" org-directory)))
+      (with-temp-file project
+        (insert "* Kickoff\n:PROPERTIES:\n:UID: r\n:FEED: work\n:END:\n"
+                "<2026-08-10 Mon 09:00>\n"))
+      (let ((org-agenda-files (list project)))
+        (with-current-buffer (find-file-noselect project)
+          (goto-char (point-max))
+          (insert "* half-written\n"))
+        (pcase-let ((`(,a ,_ ,s ,_)
+                     (org-calsync-apply
+                      (list (list :uid "r" :title "Kickoff (moved)"
+                                  :timestamp "<2026-08-10 Mon 11:00>")
+                            (org-calsync-test--event "n" "New" 3))
+                      'work t)))
+          (should (= 1 a))
+          (should (= 1 s)))
+        (should (string-match-p "New" (org-calsync-test--calendar)))
+        (with-temp-buffer
+          (insert-file-contents project)
+          (should-not (string-match-p "half-written\\|moved" (buffer-string))))
+        (with-current-buffer (find-buffer-visiting project)
+          (should (buffer-modified-p))
+          (should-not (string-match-p "moved" (buffer-string))))))))
+
 (ert-deftest org-calsync-test-undated-event-is-dropped ()
   "An event with no usable start is skipped, not placed at an invented hour."
   (org-calsync-test--with-dir
