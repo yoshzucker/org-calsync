@@ -74,17 +74,29 @@ feed, optionally only those carrying one particular ~:CATEGORY:~. Restrict it:
 a one-off ics import also has a UID and no feed, and adopting one into a
 mirroring feed is how it gets pruned away.
 
-* Archiving what is over
+* Clearing out what is over
 
-~M-x org-calsync-archive~ moves events out of the calendar file once
-~org-calsync-archive-after-days~ (7) whole days have passed since they
-ended, through ~org-archive-subtree~ and so into whatever
-~org-archive-location~ names (by default ~calendar.org_archive~). The week
-kept back is the one a review and its clock report still look at. A clock,
-a TODO state or a tag goes along with the entry. An entry with a child
-heading, or with anything besides its timestamp in its body — a note, a
-link — stays where it is, because that is the one somebody may come back
-to read. Repeating events never go.
+Two settings, one for each kind of past event.
+
+*Untouched, it is deleted.* With ~org-calsync-delete-after-days~ set, a sync
+deletes an imported event once that many whole days have passed since it
+ended — but only one nobody has touched: no note, no clock, no TODO state, no
+tag, no sub-heading. Such an entry only repeats what the source said, and a
+calendar that keeps every meeting ever held is one that grows without anybody
+having added anything. 0 clears out yesterday; the default, nil, deletes
+nothing. An event already that far over is not imported either, because
+sources report a day or two back and would otherwise bring it back on every
+sync.
+
+*Written under, it is archived.* ~M-x org-calsync-archive~ moves events out of
+the calendar file once ~org-calsync-archive-after-days~ (7) whole days have
+passed since they ended, through ~org-archive-subtree~ and so into whatever
+~org-archive-location~ names (by default ~calendar.org_archive~). Everything
+under an entry goes with it — notes, clock, TODO state, tags and sub-headings.
+Set the days to the longest a review looks back, so the clock report still
+finds them. Repeating events never go. Nothing is moved while the calendar
+file or the archive has unsaved changes. To archive after every sync, put it
+on ~org-calsync-after-sync-hook~.
 
 A sync searches the archive as well as the agenda files. An archived event
 the source still reports is updated where it is, not imported a second
@@ -229,6 +241,7 @@ a decision somebody makes by hand.
 |-------------------------------------+----------------|
 | ~org-calsync-file-name~             | ~calendar.org~ (under ~org-directory~) |
 | ~org-calsync-feed-property~         | ~"FEED"~       |
+| ~org-calsync-delete-after-days~     | nil            |
 | ~org-calsync-archive-after-days~    | 7              |
 | ~org-calsync-sources~               | nil            |
 | ~org-calsync-outlook-days~ / ~-back~ | 30 / 1        |

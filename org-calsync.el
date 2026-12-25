@@ -331,12 +331,18 @@ Returns how many were removed."
                     (org-calsync--pristine-p))
            (push (point-marker) stale))))
      nil)
-    ;; A pristine entry has no children, so no stale entry contains another.
-    (dolist (m stale)
-      (goto-char m)
-      (delete-region (point) (save-excursion (org-end-of-subtree t t) (point)))
-      (set-marker m nil))
-    (length stale)))
+    (org-calsync--delete-entries stale)))
+
+(defun org-calsync--delete-entries (markers)
+  "Delete the entry at each of MARKERS, and return how many there were.
+
+Every entry is one `org-calsync--pristine-p' passed, so none has a child
+and none of them contains another."
+  (dolist (m markers)
+    (goto-char m)
+    (delete-region (point) (save-excursion (org-end-of-subtree t t) (point)))
+    (set-marker m nil))
+  (length markers))
 
 ;;;###autoload
 (defun org-calsync-adopt (feed &optional category)
@@ -399,9 +405,9 @@ search of CAL-BUF already covers."
   "Days an event stays in the calendar file after the day it ended.
 
 `org-calsync-archive' moves an event only once this many whole days have
-passed since its last day, so the past week is still in the agenda for a
-review, its clock report included.  0 archives everything that ended before
-today."
+passed since its last day, so whatever a review looks back over is still in
+the agenda, its clock report included.  Set it to the longest such look
+back.  0 archives everything that ended before today."
   :type 'natnum
   :group 'org-calsync)
 
@@ -418,30 +424,26 @@ still today here too."
          (< (+ (time-to-days (org-timestamp-to-time parsed t)) (or days 0))
             (org-today)))))
 
-(defun org-calsync--entry-timestamp ()
-  "Return the entry's body when it is exactly one timestamp, or nil.
+(defun org-calsync--event-timestamp ()
+  "Return the event timestamp of the entry at point, or nil.
 
-A body with anything else in it -- a note, a link, a line of minutes -- is
-nil, and so is an entry with a child heading: those are what somebody may
-come back to read where they wrote them.  Drawers and the planning line are
-not body, so a clock or a TODO state does not count."
+It is the first active timestamp or range in the entry's own body, the one
+`org-calsync--update-timestamp' writes, whatever notes follow it.  A
+sub-heading's time is never taken for the entry's."
   (save-excursion
-    (org-back-to-heading t)
-    (unless (save-excursion (org-goto-first-child))
-      (pcase-let* ((`(,start . ,end) (org-calsync--entry-body-bounds))
-                   (body (string-trim (buffer-substring-no-properties start end))))
-        (and (string-match-p (concat "\\`" org-tsr-regexp "\\'") body)
-             body)))))
+    (pcase-let ((`(,start . ,end) (org-calsync--entry-body-bounds)))
+      (goto-char start)
+      (and (re-search-forward org-tsr-regexp end t)
+           (match-string-no-properties 0)))))
 
 (defun org-calsync--archivable-p ()
   "Non-nil when the entry at point is an imported event that is long enough over.
 
-Long enough is `org-calsync-archive-after-days'.  What it carries besides is
-in `org-calsync--entry-timestamp'."
+Long enough is `org-calsync-archive-after-days'.  What the entry carries
+does not matter: notes, a clock and sub-headings go with it."
   (and (org-entry-get nil "UID")
-       (let ((ts (org-calsync--entry-timestamp)))
-         (and ts (org-calsync--timestamp-ended-p
-                  ts org-calsync-archive-after-days)))))
+       (org-calsync--timestamp-ended-p (org-calsync--event-timestamp)
+                                       org-calsync-archive-after-days)))
 
 (defun org-calsync--unarchive (archive-buf pos cal-buf)
   "Move the archived entry at POS in ARCHIVE-BUF to the end of CAL-BUF.
@@ -473,10 +475,12 @@ position in CAL-BUF."
   "Move events that are long over out of the calendar file into its archive.
 
 An event is moved once `org-calsync-archive-after-days' have passed since its
-last day, unless it repeats.  A clock, a TODO state or a tag goes with it.
-An entry with a child heading, or with anything but its timestamp in its
-body, stays, because that is what somebody may come back to read; see
-`org-calsync--entry-timestamp'.
+last day, unless it repeats.  Everything under it goes with it: notes, a
+clock, a TODO state, tags and sub-headings.  An event nobody wrote anything
+under is usually gone long before; see `org-calsync-delete-after-days'.
+
+Nothing is moved while the calendar file or the archive has changes not
+yet saved: both are saved once the entries are moved.
 
 The move is `org-archive-subtree', so `org-archive-location' decides where
 they go.  A later sync searches that file too: an archived event the source
@@ -485,15 +489,28 @@ back inside the kept days comes back to the calendar file whole.
 
 Returns how many entries were archived."
   (interactive)
-  (let ((buf (find-file-noselect (org-calsync-file)))
-        (marks '()))
+  (let* ((cal-file (org-calsync-file))
+         (buf (if (org-calsync--unsaved-buffer cal-file)
+                  (user-error "%s has unsaved changes; save it and archive again"
+                              (abbreviate-file-name cal-file))
+                (find-file-noselect cal-file)))
+         (archive-file (org-calsync--archive-file buf))
+         (marks '()))
+    (when (org-calsync--unsaved-buffer archive-file)
+      (user-error "%s has unsaved changes; save it and archive again"
+                  (abbreviate-file-name archive-file)))
     (with-current-buffer buf
       (org-with-wide-buffer
        (goto-char (point-min))
+       ;; An archived entry takes its sub-headings along, so they are not
+       ;; looked at on their own: one of them moved again would be moved
+       ;; out of the archive copy's place, not out of this file.
        (org-map-entries
         (lambda ()
           (when (org-calsync--archivable-p)
-            (push (point-marker) marks)))
+            (push (point-marker) marks)
+            (setq org-map-continue-from
+                  (save-excursion (org-end-of-subtree t t) (point)))))
         nil)
        (setq marks (nreverse marks))
        ;; One save at the end rather than one per entry, and the moved text
@@ -514,8 +531,7 @@ Returns how many entries were archived."
            (org-archive-subtree)
            (set-marker m nil))))
       (when marks
-        (let* ((file (org-calsync--archive-file buf))
-               (archive (and file (find-buffer-visiting file))))
+        (let ((archive (and archive-file (find-buffer-visiting archive-file))))
           (when (and archive (buffer-modified-p archive))
             (with-current-buffer archive (save-buffer))))
         (when (buffer-modified-p) (save-buffer))))
@@ -523,6 +539,48 @@ Returns how many entries were archived."
       (message "org-calsync: %d entr%s archived"
                (length marks) (if (= (length marks) 1) "y" "ies")))
     (length marks)))
+
+;;;; Deleting what is over
+
+(defcustom org-calsync-delete-after-days nil
+  "Days an untouched event stays in the calendar file after its last day.
+
+A sync deletes an imported event once this many whole days have passed
+since it ended, if nobody has touched it: no note, no clock, no TODO
+state, no tag and no sub-heading, as `org-calsync--pristine-p' judges.
+Such an entry only repeats what the source said, and once the event is
+over the source has nothing more to say.  An entry somebody did touch
+stays, until `org-calsync-archive' moves it.  A repeating event is never
+over.
+
+An event already this far over is not imported either: sources report a
+day or two back, and what is deleted would otherwise come back with every
+sync.
+
+0 deletes what ended before today.  nil deletes nothing."
+  :type '(choice (const :tag "Never" nil) natnum)
+  :group 'org-calsync)
+
+(defun org-calsync--over-p (ts)
+  "Non-nil when timestamp string TS is past `org-calsync-delete-after-days'."
+  (and org-calsync-delete-after-days
+       (org-calsync--timestamp-ended-p ts org-calsync-delete-after-days)))
+
+(defun org-calsync--delete-over ()
+  "Delete untouched imported events here that are over; return how many.
+
+Over and untouched are `org-calsync-delete-after-days'."
+  (let (over)
+    (when org-calsync-delete-after-days
+      (goto-char (point-min))
+      (org-map-entries
+       (lambda ()
+         (when (and (org-entry-get nil "UID")
+                    (org-calsync--pristine-p)
+                    (org-calsync--over-p (org-calsync--event-timestamp)))
+           (push (point-marker) over)))
+       nil))
+    (org-calsync--delete-entries over)))
 
 ;;;; Applying a fetch
 
@@ -541,7 +599,9 @@ machine-owned fields are written; see `org-calsync--merge'.
 
 FEED, a symbol, is recorded on every entry written.  With SYNC non-nil the
 result is a full mirror of it: entries of that feed whose UID is absent from
-EVENTS are pruned, but only where they are still untouched mirrors.  Without
+EVENTS are pruned, but only where they are still untouched mirrors.  A sync
+also deletes untouched events that are over, and does not import new ones
+that already are; see `org-calsync-delete-after-days'.  Without
 SYNC nothing is ever removed, which is what makes importing a one-off ics file
 safe -- a file that arrived by mail is a fragment of somebody's calendar, not
 a statement about what no longer exists.
@@ -604,6 +664,8 @@ Returns (ADDED UPDATED SKIPPED REMOVED)."
                                      archive-buf (cdr loc) cal-buf))))
           (cond
            ((eq loc 'held))
+           ((and (null loc) sync
+                 (org-calsync--over-p (plist-get f :timestamp))))
            (loc
             (with-current-buffer (car loc)
               (cl-pushnew (current-buffer) touched)
@@ -618,10 +680,12 @@ Returns (ADDED UPDATED SKIPPED REMOVED)."
                (unless (bolp) (insert "\n"))
                (org-calsync--insert-entry f))
               (cl-incf added)))))))
-    (when (and sync feed)
+    (when sync
       (with-current-buffer cal-buf
         (org-with-wide-buffer
-         (setq removed (org-calsync--prune feed seen)))))
+         (when feed
+           (setq removed (org-calsync--prune feed seen)))
+         (cl-incf removed (org-calsync--delete-over)))))
     (dolist (b touched)
       (when (buffer-live-p b)
         (with-current-buffer b

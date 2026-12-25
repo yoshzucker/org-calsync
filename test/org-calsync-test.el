@@ -489,7 +489,7 @@ saved."
       "")))
 
 (ert-deftest org-calsync-test-archive-moves-events-long-over ()
-  "Past the kept days goes, clocked or not; a note, a child or a repeat stays."
+  "Past the kept days goes, whatever is under it; only a repeat stays."
   (org-calsync-test--with-dir
     (let ((org-archive-location "%s_archive::")
           (org-calsync-archive-after-days 7))
@@ -527,14 +527,17 @@ saved."
         (org-end-of-subtree t t)
         (insert "** follow-up\n")
         (save-buffer))
-      (should (= 4 (org-calsync-archive)))
+      (should (= 6 (org-calsync-archive)))
       (let ((cal (org-calsync-test--calendar))
             (archive (org-calsync-test--archive)))
-        (dolist (gone '("Old" "Clocked" "Todo" "Tagged"))
+        (dolist (gone '("Old" "Clocked" "Todo" "Tagged" "Noted" "Child"))
           (should-not (string-match-p (concat "\\* \\(NEXT \\)?" gone) cal))
           (should (string-match-p (concat "\\* \\(NEXT \\)?" gone) archive)))
         (should (string-match-p "CLOCK: \\[2026-01-05" archive))
-        (dolist (kept '("Week" "Recent" "Noted" "Child" "Weekly" "Today" "Soon"))
+        (should (string-match-p "what was decided" archive))
+        (should (string-match-p "^\\*\\* follow-up" archive))
+        (should-not (string-match-p "follow-up" cal))
+        (dolist (kept '("Week" "Recent" "Weekly" "Today" "Soon"))
           (should (string-match-p (concat "\\* " kept) cal))
           (should-not (string-match-p (concat "\\* " kept) archive)))))))
 
@@ -618,6 +621,83 @@ saved."
                  (regexp-quote (format "<%s>" (org-calsync-test--soon -3))) cal))
         (should-not (string-match-p ":ARCHIVE_" cal)))
       (should-not (string-match-p ":UID: +old" (org-calsync-test--archive))))))
+
+;;;; Deleting what is over
+
+(ert-deftest org-calsync-test-sync-deletes-untouched-events-that-are-over ()
+  "Over and untouched goes; written under, ongoing or repeating stays."
+  (org-calsync-test--with-dir
+    (let ((org-calsync-delete-after-days nil)
+          (events (list (org-calsync-test--event "old" "Old" -1)
+                        (org-calsync-test--event "noted" "Noted" -1)
+                        (org-calsync-test--event "clocked" "Clocked" -1)
+                        (org-calsync-test--event "child" "Child" -1)
+                        (org-calsync-test--event "weekly" "Weekly" -7 " +1w")
+                        (org-calsync-test--event "today" "Today" 0))))
+      (org-calsync-apply events 'work t)
+      (with-current-buffer (find-file-noselect (org-calsync-file))
+        (goto-char (point-min))
+        (search-forward "* Noted")
+        (org-end-of-meta-data t)
+        (forward-line 1)
+        (insert "what was decided\n")
+        (goto-char (point-min))
+        (search-forward "* Clocked")
+        (org-end-of-meta-data)
+        (insert ":LOGBOOK:\nCLOCK: [2026-01-05 Mon 09:00]--[2026-01-05 Mon 10:00] =>  1:00\n:END:\n")
+        (goto-char (point-min))
+        (search-forward "* Child")
+        (org-end-of-subtree t t)
+        (insert "** follow-up\n")
+        (save-buffer))
+      (let ((org-calsync-delete-after-days 0))
+        (pcase-let ((`(,a ,_ ,_ ,r) (org-calsync-apply events 'work t)))
+          (should (= 0 a))
+          (should (= 1 r)))
+        (let ((cal (org-calsync-test--calendar)))
+          (should-not (string-match-p "\\* Old" cal))
+          (dolist (kept '("Noted" "Clocked" "Child" "Weekly" "Today"))
+            (should (string-match-p (concat "\\* " kept) cal))))))))
+
+(ert-deftest org-calsync-test-sync-does-not-import-what-is-over ()
+  "An event already over is not brought back by the next sync."
+  (org-calsync-test--with-dir
+    (let ((org-calsync-delete-after-days 0)
+          (events (list (org-calsync-test--event "old" "Old" -1)
+                        (org-calsync-test--event "today" "Today" 0))))
+      (pcase-let ((`(,a ,_ ,_ ,r) (org-calsync-apply events 'work t)))
+        (should (= 1 a))
+        (should (= 0 r)))
+      (should-not (string-match-p "\\* Old" (org-calsync-test--calendar)))
+      (should (string-match-p "\\* Today" (org-calsync-test--calendar))))))
+
+(ert-deftest org-calsync-test-delete-after-days-keeps-the-days ()
+  "Inside the kept days an untouched event stays."
+  (org-calsync-test--with-dir
+    (let ((org-calsync-delete-after-days 2))
+      (org-calsync-apply (list (org-calsync-test--event "two" "Two" -2)
+                               (org-calsync-test--event "three" "Three" -3))
+                         'work t)
+      (should (string-match-p "\\* Two" (org-calsync-test--calendar)))
+      (should-not (string-match-p "\\* Three" (org-calsync-test--calendar))))))
+
+(ert-deftest org-calsync-test-import-deletes-nothing-over ()
+  "A one-off import neither deletes nor refuses what is over."
+  (org-calsync-test--with-dir
+    (let ((org-calsync-delete-after-days 0))
+      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -1)) 'work)
+      (should (string-match-p "\\* Old" (org-calsync-test--calendar))))))
+
+(ert-deftest org-calsync-test-archive-waits-for-unsaved-changes ()
+  "Archiving writes nothing over changes not yet saved."
+  (org-calsync-test--with-dir
+    (let ((org-archive-location "%s_archive::"))
+      (org-calsync-apply (list (org-calsync-test--event "old" "Old" -10)) 'work t)
+      (with-current-buffer (find-file-noselect (org-calsync-file))
+        (goto-char (point-max))
+        (insert "unsaved\n"))
+      (should-error (org-calsync-archive) :type 'user-error)
+      (should-not (string-match-p "Old" (org-calsync-test--archive))))))
 
 ;;;; Bundled scripts
 
