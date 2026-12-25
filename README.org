@@ -92,7 +92,9 @@ sync.
 the calendar file once ~org-calsync-archive-after-days~ (7) whole days have
 passed since they ended, through ~org-archive-subtree~ and so into whatever
 ~org-archive-location~ names (by default ~calendar.org_archive~). Everything
-under an entry goes with it — notes, clock, TODO state, tags and sub-headings.
+under an entry goes with it — notes, clock, tags and sub-headings — unless
+something there is still to be done: an entry whose own TODO state, or that
+of any heading under it, is not a done one stays in the agenda.
 Set the days to the longest a review looks back, so the clock report still
 finds them. Repeating events never go. Nothing is moved while the calendar
 file or the archive has unsaved changes. To archive after every sync, put it

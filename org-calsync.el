@@ -439,11 +439,29 @@ sub-heading's time is never taken for the entry's."
 (defun org-calsync--archivable-p ()
   "Non-nil when the entry at point is an imported event that is long enough over.
 
-Long enough is `org-calsync-archive-after-days'.  What the entry carries
-does not matter: notes, a clock and sub-headings go with it."
+Long enough is `org-calsync-archive-after-days'.  Notes, a clock and
+sub-headings go with it, but not a TODO still open; see
+`org-calsync--open-p'."
   (and (org-entry-get nil "UID")
        (org-calsync--timestamp-ended-p (org-calsync--event-timestamp)
-                                       org-calsync-archive-after-days)))
+                                       org-calsync-archive-after-days)
+       (not (org-calsync--open-p))))
+
+(defun org-calsync--open-p ()
+  "Non-nil when the entry at point, or any heading under it, is not done.
+
+Not done is a TODO keyword outside the done ones.  What is still to be
+done belongs in the agenda however long ago the meeting that gave rise to
+it was, and archiving the meeting would take it out."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((end (save-excursion (org-end-of-subtree t t) (point)))
+          (open nil))
+      (while (and (not open) (< (point) end))
+        (setq open (org-entry-is-todo-p))
+        (unless (outline-next-heading)
+          (goto-char end)))
+      open)))
 
 (defun org-calsync--unarchive (archive-buf pos cal-buf)
   "Move the archived entry at POS in ARCHIVE-BUF to the end of CAL-BUF.
@@ -476,8 +494,10 @@ position in CAL-BUF."
 
 An event is moved once `org-calsync-archive-after-days' have passed since its
 last day, unless it repeats.  Everything under it goes with it: notes, a
-clock, a TODO state, tags and sub-headings.  An event nobody wrote anything
-under is usually gone long before; see `org-calsync-delete-after-days'.
+clock, a done TODO state, tags and sub-headings.  An event that is itself
+not done, or has a heading under it that is not, stays.  An event nobody
+wrote anything under is usually gone long before; see
+`org-calsync-delete-after-days'.
 
 Nothing is moved while the calendar file or the archive has changes not
 yet saved: both are saved once the entries are moved.
