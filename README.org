@@ -275,3 +275,7 @@ day-crossing, repeating), non-destructive merge, idempotence, feed-scoped
 pruning, following an entry that was refiled elsewhere, and what the busy
 export is allowed to contain. ~osascript~, ~swiftc~ and Outlook are never
 invoked; the adapters are tested against captured output.
+
+* License
+
+GPL-3.0-or-later.  See =LICENSE=.
